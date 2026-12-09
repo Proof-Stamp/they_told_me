@@ -1,0 +1,25 @@
+name: FreeTSA health
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  freetsa-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.15.0
+      - name: Use declared npm version
+        run: npm install --global npm@12.0.2
+      - name: Install dependencies from lockfile
+        run: npm ci
+      - name: Live FreeTSA + OpenSSL integration
+        run: npm run test:freetsa

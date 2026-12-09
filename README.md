@@ -20,7 +20,7 @@ It does **not** prove the conversation's actual date, participants, truth, compl
 
 There are no accounts, database, cloud proof history, analytics, or remote storage of user files or proof packages.
 
-File contents, filenames, labels, previews, manifest generation, hashing, ZIP creation, downloads, and package verification run in the browser. Only an RFC 3161 timestamp request containing the manifest digest and protocol fields leaves the browser. The stateless Cloudflare Pages relay sends that query to FreeTSA first. A connection failure, timeout, rate limit, or HTTP server error triggers one attempt with CNX TSA.
+File contents, filenames, labels, previews, manifest generation, hashing, ZIP creation, downloads, and package verification run in the browser. Only an RFC 3161 timestamp request containing the manifest digest and protocol fields leaves the browser. The stateless Cloudflare Pages relay sends that query to FreeTSA first. A transport failure, rate limit, server error, or explicit RFC 3161 service failure triggers one attempt with CNX TSA when fallback issuance is enabled.
 
 The relay accepts only `POST application/timestamp-query`, has bounded request and response sizes, and never receives original files. The browser Content Security Policy restricts network connections to the app's own origin. Cloudflare and the timestamp authorities can observe network metadata. CNX may retain the submitted digest and operational records under its [timestamp policy](https://tsa.cnx.net.kh/policy.html).
 
@@ -73,7 +73,7 @@ The live FreeTSA integration check is separate because it contacts an external s
 npm run test:freetsa
 ```
 
-It sends a synthetic digest to FreeTSA and verifies the returned timestamp both in JavaScript and with the installed `openssl` CLI.
+It sends a synthetic digest to FreeTSA and verifies the returned timestamp both in JavaScript and with the installed `openssl` CLI. The **FreeTSA health** workflow reports this check separately from the build and unit tests.
 
 For local Cloudflare Pages + Functions development after installing dependencies:
 

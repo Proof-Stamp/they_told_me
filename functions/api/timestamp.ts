@@ -1,3 +1,4 @@
+import { TimeStampResp } from "pkijs";
 import { CNX_TSA_URL, FREETSA_URL } from "../../src/lib/constants";
 
 const MAX_REQUEST_BYTES = 8192;
@@ -6,7 +7,7 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const PRIMARY_TIMEOUT_MS = 8_000;
 const BACKUP_TIMEOUT_MS = 12_000;
 
-type PagesContext = { request: Request };
+type PagesContext = { request: Request; env?: { CNX_TSA_ENABLED?: string } };
 
 function plain(message: string, status: number): Response {
   return new Response(message, {
@@ -62,6 +63,21 @@ async function readBounded(stream: ReadableStream<Uint8Array> | null, maximum: n
   return combined;
 }
 
+function isTemporaryTimestampFailure(bytes: ArrayBuffer): boolean {
+  try {
+    const { status, timeStampToken } = TimeStampResp.fromBER(bytes);
+    const bits = status.failInfo?.valueBlock.valueHexView;
+    if (status.status !== 2 || timeStampToken || !bits) return false;
+
+    // RFC 3161 numbers BIT STRING bits from the high bit of the first byte.
+    const timeNotAvailable = (bits[1] & 0x02) !== 0; // bit 14
+    const systemFailure = (bits[3] & 0x40) !== 0; // bit 25
+    return timeNotAvailable || systemFailure;
+  } catch {
+    return false;
+  }
+}
+
 async function forwardTimestamp(url: string, body: Uint8Array, timeoutMs: number): Promise<{ response: Response; retryable: boolean }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -91,7 +107,11 @@ async function forwardTimestamp(url: string, body: Uint8Array, timeoutMs: number
     if (responseBody === null || responseBody.byteLength === 0) {
       return { response: plain("Timestamp authority returned an invalid response size.", 502), retryable: false };
     }
-    const response = new Response(toArrayBuffer(responseBody), {
+    const responseBytes = toArrayBuffer(responseBody);
+    if (isTemporaryTimestampFailure(responseBytes)) {
+      return { response: plain("Timestamp authority reported a temporary failure.", 502), retryable: true };
+    }
+    const response = new Response(responseBytes, {
       status: 200,
       headers: {
         "Content-Type": "application/timestamp-reply",
@@ -118,7 +138,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   if (body.length === 0) return plain("Invalid timestamp request size.", 400);
 
   const primary = await forwardTimestamp(FREETSA_URL, body, PRIMARY_TIMEOUT_MS);
-  if (!primary.retryable) return primary.response;
+  if (!primary.retryable || context.env?.CNX_TSA_ENABLED === "false") return primary.response;
   return (await forwardTimestamp(CNX_TSA_URL, body, BACKUP_TIMEOUT_MS)).response;
 }
 

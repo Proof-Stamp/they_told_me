@@ -28,9 +28,6 @@ jobs:
         run: npm run build
       - name: Compile Cloudflare Pages Functions
         run: mkdir -p .tmp && npx wrangler pages functions build functions --outfile .tmp/pages-worker.js
-      - name: Live FreeTSA + OpenSSL integration
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        run: npm run test:freetsa
       - name: Upload build and lockfile
         if: always()
         uses: actions/upload-artifact@v4
