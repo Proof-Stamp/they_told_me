@@ -10,6 +10,9 @@ import {
   TSTInfo,
 } from "pkijs";
 import {
+  CNX_INTERMEDIATE_SHA256,
+  CNX_POLICY_OID,
+  CNX_ROOT_SHA256,
   FREETSA_CA_SHA256,
   FREETSA_TSA_SHA256,
   HASH_OID_SHA256,
@@ -26,7 +29,7 @@ export interface TimestampEvidence {
   verification: TimestampVerification;
 }
 
-export const TIMESTAMP_CLIENT_TIMEOUT_MS = 20_000;
+export const TIMESTAMP_CLIENT_TIMEOUT_MS = 25_000;
 
 class TimestampTimeoutError extends Error {
   constructor(options?: ErrorOptions) {
@@ -112,13 +115,13 @@ async function postTimestamp(url: string, request: Uint8Array, signal?: AbortSig
   }
 }
 
-export async function requestFreeTsaTimestamp(request: Uint8Array, signal?: AbortSignal): Promise<{ bytes: Uint8Array; transport: "direct" | "relay" }> {
+export async function requestTimestamp(request: Uint8Array, signal?: AbortSignal): Promise<{ bytes: Uint8Array; transport: "direct" | "relay" }> {
   try {
     return { bytes: await postTimestamp("/api/timestamp", request, signal), transport: "relay" };
   } catch (relayError) {
     if (signal?.aborted) throw relayError;
     if (relayError instanceof TimestampTimeoutError) throw relayError;
-    throw new Error("Could not reach the timestamp authority through the ProofStamp relay.", { cause: relayError });
+    throw new Error("Could not reach a timestamp authority through the ProofStamp relay. Your files are still selected. Try again.", { cause: relayError });
   }
 }
 
@@ -153,22 +156,9 @@ function requireTimestampingEku(cert: Certificate): void {
   }
 }
 
-async function locatePinnedCertificates(signedData: SignedData): Promise<{ tsa: Certificate; ca: Certificate }> {
+async function indexCertificates(signedData: SignedData): Promise<Map<string, Certificate>> {
   const certificates = (signedData.certificates ?? []).filter((item): item is Certificate => item instanceof Certificate);
-  const observed: string[] = [];
-  let tsa: Certificate | undefined;
-  let ca: Certificate | undefined;
-
-  for (const cert of certificates) {
-    const sha = await fingerprint(cert);
-    observed.push(sha);
-    if (sha === FREETSA_TSA_SHA256) tsa = cert;
-    if (sha === FREETSA_CA_SHA256) ca = cert;
-  }
-  const observedText = observed.length ? observed.join(", ") : "none";
-  if (!tsa) throw new Error(`Timestamp signer certificate does not match the expected FreeTSA certificate. Observed SHA-256: ${observedText}.`);
-  if (!ca) throw new Error(`Timestamp root certificate does not match the expected FreeTSA root. Observed SHA-256: ${observedText}.`);
-  return { tsa, ca };
+  return new Map(await Promise.all(certificates.map(async (cert) => [await fingerprint(cert), cert] as const)));
 }
 
 export async function verifyTimestamp(data: Uint8Array, requestBytes: Uint8Array, responseBytes: Uint8Array): Promise<TimestampVerification> {
@@ -200,13 +190,19 @@ export async function verifyTimestamp(data: Uint8Array, requestBytes: Uint8Array
   }
   if (request.reqPolicy && request.reqPolicy !== tstInfo.policy) throw new Error("Timestamp response policy does not match the request.");
 
-  const { tsa, ca } = await locatePinnedCertificates(signedData);
-  if (!certificateValidAt(tsa, signedTime) || !certificateValidAt(ca, signedTime)) {
-    throw new Error("FreeTSA certificate was not valid at the signed timestamp time.");
+  const isCnx = tstInfo.policy === CNX_POLICY_OID;
+  const authority = isCnx ? "CNX TSA" : "FreeTSA";
+  const certificates = await indexCertificates(signedData);
+  const caFingerprint = isCnx ? CNX_ROOT_SHA256 : FREETSA_CA_SHA256;
+  const ca = certificates.get(caFingerprint);
+  const intermediate = isCnx ? certificates.get(CNX_INTERMEDIATE_SHA256) : undefined;
+  if (!ca || (isCnx && !intermediate)) throw new Error(`Timestamp does not contain the pinned ${authority} trust chain.`);
+  if (!certificateValidAt(ca, signedTime) || !(await ca.verify(ca))) {
+    throw new Error(`The pinned ${authority} root certificate is invalid at the signed time.`);
   }
-  requireTimestampingEku(tsa);
-  if (!(await ca.verify(ca))) throw new Error("Pinned FreeTSA root certificate self-signature is invalid.");
-  if (!(await tsa.verify(ca))) throw new Error("FreeTSA timestamp certificate is not signed by the pinned root.");
+  if (intermediate && (!certificateValidAt(intermediate, signedTime) || !(await intermediate.verify(ca)))) {
+    throw new Error(`The pinned ${authority} intermediate certificate is invalid at the signed time.`);
+  }
 
   const cmsResult = await signedData.verify({
     signer: 0,
@@ -219,16 +215,24 @@ export async function verifyTimestamp(data: Uint8Array, requestBytes: Uint8Array
   if (!cmsResult.signatureVerified || !cmsResult.signerCertificateVerified || !cmsResult.signerCertificate) {
     throw new Error("Timestamp CMS signature or certificate chain could not be verified.");
   }
-  if ((await fingerprint(cmsResult.signerCertificate)) !== FREETSA_TSA_SHA256) {
-    throw new Error("The timestamp was signed by an unexpected certificate.");
+  const tsa = cmsResult.signerCertificate;
+  const tsaFingerprint = await fingerprint(tsa);
+  const expectedSigner = isCnx
+    ? tsa.subject.typesAndValues.some(({ type, value }) => type === "2.5.4.3" && value.valueBlock.value === "free.tsa.cnx.net.kh")
+    : tsaFingerprint === FREETSA_TSA_SHA256;
+  if (!expectedSigner || !certificateValidAt(tsa, signedTime) || !(await tsa.verify(intermediate ?? ca))) {
+    throw new Error(`The timestamp signer does not match the ${authority} trust policy.`);
   }
+  requireTimestampingEku(tsa);
 
   return {
+    authority,
     signedTime,
     tsaCertificatePem: derToPem(certDer(tsa)),
     caCertificatePem: derToPem(certDer(ca)),
-    tsaFingerprint: FREETSA_TSA_SHA256,
-    caFingerprint: FREETSA_CA_SHA256,
+    ...(intermediate ? { intermediateCertificatePem: derToPem(certDer(intermediate)) } : {}),
+    tsaFingerprint,
+    caFingerprint,
     policyOid: tstInfo.policy,
     serialNumberHex: bytesToHex(integerBytes(tstInfo.serialNumber)),
     revocationChecked: false,
@@ -239,7 +243,7 @@ export async function createTimestampEvidence(data: Uint8Array, signal?: AbortSi
   throwIfAborted(signal);
   const request = await createTimestampRequest(data);
   throwIfAborted(signal);
-  const result = await requestFreeTsaTimestamp(request, signal);
+  const result = await requestTimestamp(request, signal);
   throwIfAborted(signal);
   const verification = await verifyTimestamp(data, request, result.bytes);
   throwIfAborted(signal);

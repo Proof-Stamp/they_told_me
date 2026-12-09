@@ -3,7 +3,7 @@ import { TimeStampReq } from "pkijs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HASH_OID_SHA256 } from "../src/lib/constants";
 import { equalBytes, sha256Bytes } from "../src/lib/hash";
-import { createTimestampRequest, requestFreeTsaTimestamp, TIMESTAMP_CLIENT_TIMEOUT_MS, verifyTimestamp } from "../src/lib/timestamp";
+import { createTimestampRequest, requestTimestamp, TIMESTAMP_CLIENT_TIMEOUT_MS, verifyTimestamp } from "../src/lib/timestamp";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -46,7 +46,7 @@ describe("timestamp transport privacy", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await requestFreeTsaTimestamp(tsq);
+    const result = await requestTimestamp(tsq);
     expect(result.transport).toBe("relay");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -60,7 +60,7 @@ describe("timestamp transport privacy", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(requestFreeTsaTimestamp(tsq)).rejects.toThrow("through the ProofStamp relay");
+    await expect(requestTimestamp(tsq)).rejects.toThrow("through the ProofStamp relay");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -81,7 +81,7 @@ describe("timestamp transport privacy", () => {
     }));
     vi.stubGlobal("fetch", fetchMock);
 
-    const pending = requestFreeTsaTimestamp(tsq);
+    const pending = requestTimestamp(tsq);
     const assertion = expect(pending).rejects.toThrow("Timestamp request timed out. Try again.");
     await vi.advanceTimersByTimeAsync(TIMESTAMP_CLIENT_TIMEOUT_MS);
     await assertion;

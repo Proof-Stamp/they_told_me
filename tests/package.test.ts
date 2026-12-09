@@ -1,8 +1,10 @@
 import { BlobReader, BlobWriter, TextReader, Uint8ArrayReader, ZipWriter } from "@zip.js/zip.js";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildManifest } from "../src/lib/manifest";
 import type { ProofManifest, SelectedFile, TimestampVerification } from "../src/lib/model";
-import { verifyProofPackage, type TimestampVerifier } from "../src/lib/package";
+import { createProofPackage, verifyProofPackage, type TimestampVerifier } from "../src/lib/package";
+import { verifyTimestamp } from "../src/lib/timestamp";
 
 const TSA_PEM = "-----BEGIN CERTIFICATE-----\nsynthetic-tsa\n-----END CERTIFICATE-----\n";
 const CA_PEM = "-----BEGIN CERTIFICATE-----\nsynthetic-ca\n-----END CERTIFICATE-----\n";
@@ -17,6 +19,7 @@ function selection(name: string, contents: string, type = "text/plain"): Selecte
 
 function verification(): TimestampVerification {
   return {
+    authority: "FreeTSA",
     signedTime: new Date("2026-09-15T12:00:00Z"),
     tsaCertificatePem: TSA_PEM,
     caCertificatePem: CA_PEM,
@@ -108,6 +111,26 @@ function verifier(expectedManifest?: Uint8Array): TimestampVerifier {
 }
 
 describe("portable ProofStamp package verification", () => {
+  it("creates and verifies a ZIP with a real CNX fallback timestamp", async () => {
+    const selected = [selection("cnx-fallback.txt", "Synthetic ProofStamp CNX fallback fixture.\n")];
+    const request = readFileSync(new URL("./fixtures/cnx.tsq", import.meta.url));
+    const response = readFileSync(new URL("./fixtures/cnx.tsr", import.meta.url));
+    const proof = await createProofPackage(selected, "CNX fallback regression test", undefined, {
+      createTimestampEvidence: async (manifest) => ({
+        request,
+        response,
+        verification: await verifyTimestamp(manifest, request, response),
+        transport: "relay",
+      }),
+    });
+
+    expect(proof.timestamp.authority).toBe("CNX TSA");
+    const result = await verifyProofPackage(proof.packageBlob);
+    expect(result.status).toBe("verified");
+    expect(result.signedTime).toEqual(proof.timestamp.signedTime);
+    await expect(verifyTimestamp(new Uint8Array([0]), request, response)).rejects.toThrow("exact manifest bytes");
+  });
+
   it("verifies a mixed set with duplicate names and repeated contents", async () => {
     const selected = [
       selection("chat.png", "same", "image/png"),

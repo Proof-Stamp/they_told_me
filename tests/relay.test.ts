@@ -1,3 +1,5 @@
+import { BitString } from "asn1js";
+import { PKIStatusInfo, TimeStampResp } from "pkijs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onRequest } from "../functions/api/timestamp";
 
@@ -31,6 +33,13 @@ function postWithStream(body: ReadableStream<Uint8Array>): Request {
   return new Request("https://preview.example/api/timestamp", init);
 }
 
+function timestampRejection(failureBit: number): ArrayBuffer {
+  const bytes = new Uint8Array(Math.floor(failureBit / 8) + 1);
+  bytes[bytes.length - 1] = 0x80 >> (failureBit % 8);
+  const failInfo = new BitString({ valueHex: bytes.buffer, unusedBits: 7 - (failureBit % 8) });
+  return new TimeStampResp({ status: new PKIStatusInfo({ status: 2, failInfo }) }).toSchema().toBER(false);
+}
+
 describe("Cloudflare timestamp relay", () => {
   it("accepts only timestamp-query POSTs and forwards to the fixed authority", async () => {
     const query = new Uint8Array([48, 3, 2, 1, 0]);
@@ -51,6 +60,77 @@ describe("Cloudflare timestamp relay", () => {
     const response = await onRequest({ request });
     expect(response.status).toBe(200);
     expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the same timestamp query with the fixed backup when FreeTSA returns 500", async () => {
+    const query = new Uint8Array([48, 3, 2, 1, 0]);
+    const reply = new Uint8Array([48, 0]);
+    const upstream = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("unavailable", { status: 500 }))
+      .mockResolvedValueOnce(new Response(reply));
+    vi.stubGlobal("fetch", upstream);
+
+    const response = await onRequest({ request: postWithStream(new Blob([query]).stream()) });
+
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(reply);
+    expect(upstream.mock.calls.map(([url, init]) => ({ url, bytes: new Uint8Array(init?.body as ArrayBuffer) }))).toEqual([
+      { url: "https://freetsa.org/tsr", bytes: query },
+      { url: "https://free.tsa.cnx.net.kh/", bytes: query },
+    ]);
+  });
+
+  it.each([["timeNotAvailable", 14], ["systemFailure", 25]])(
+    "tries CNX once when FreeTSA returns %s inside HTTP 200",
+    async (_reason, failureBit) => {
+      const reply = new Uint8Array([48, 0]);
+      const upstream = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response(timestampRejection(failureBit)))
+        .mockResolvedValueOnce(new Response(reply));
+      vi.stubGlobal("fetch", upstream);
+
+      const response = await onRequest({ request: postWithStream(streamedBody(1, 1, () => undefined)) });
+
+      expect(response.status).toBe(200);
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(reply);
+      expect(upstream.mock.calls.map(([url]) => url)).toEqual(["https://freetsa.org/tsr", "https://free.tsa.cnx.net.kh/"]);
+    },
+  );
+
+  it("does not retry an RFC 3161 badRequest rejection", async () => {
+    const rejection = timestampRejection(2);
+    const upstream = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(rejection));
+    vi.stubGlobal("fetch", upstream);
+
+    const response = await onRequest({ request: postWithStream(streamedBody(1, 1, () => undefined)) });
+
+    expect(await response.arrayBuffer()).toEqual(rejection);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not contact CNX when fallback issuance is disabled", async () => {
+    const upstream = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("unavailable", { status: 500 }));
+    vi.stubGlobal("fetch", upstream);
+
+    const response = await onRequest({
+      request: postWithStream(streamedBody(1, 1, () => undefined)),
+      env: { CNX_TSA_ENABLED: "false" },
+    });
+
+    expect(response.status).toBe(502);
+    expect(upstream.mock.calls.map(([url]) => url)).toEqual(["https://freetsa.org/tsr"]);
+  });
+
+  it("returns an error when both authorities fail", async () => {
+    const upstream = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("connection failed"))
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", upstream);
+
+    const response = await onRequest({ request: postWithStream(streamedBody(1, 1, () => undefined)) });
+
+    expect(response.status).toBe(502);
+    expect(upstream).toHaveBeenCalledTimes(2);
   });
 
   it("rejects unrelated methods and content types before an upstream request", async () => {

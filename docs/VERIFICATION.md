@@ -1,6 +1,6 @@
 # Timestamp trust and independent verification
 
-They Told Me v1 uses FreeTSA and RFC 3161. The timestamp authority receives a SHA-256 digest of the exact saved manifest bytes, not the original recordings, screenshots, filenames, labels, or manifest content.
+They Told Me uses RFC 3161 with FreeTSA as the primary authority and CNX TSA as backup. The relay sends the authority a SHA-256 digest of the saved manifest and standard request fields. Original files, filenames, labels and manifest content stay on the device.
 
 ## Browser verification policy
 
@@ -13,12 +13,14 @@ A timestamp is accepted only when all of these checks pass:
 - the response returns the request nonce;
 - a requested policy OID, if present, is unchanged;
 - the signed time parses correctly;
-- the embedded TSA and root certificates match the exact DER-certificate SHA-256 fingerprints pinned in the app source;
-- the TSA and root certificates were valid at the signed time;
-- the TSA certificate contains the time-stamping extended-key-usage OID;
-- the root self-signature is valid and the TSA certificate is signed by that root;
-- the CMS timestamp signature and certificate chain verify at the signed time; and
-- the actual CMS signer certificate is the pinned FreeTSA TSA certificate.
+- the issuing chain matches the authority's pinned trust policy;
+- the chain and its certificates verify at the signed time;
+- the actual CMS signing certificate has the time-stamping extended-key-usage OID; and
+- the CMS timestamp signature verifies.
+
+### FreeTSA
+
+The exact signer and root certificate fingerprints are pinned. The signer must be issued by that root.
 
 FreeTSA publishes the current TSA and CA certificate files and the SHA-256 hashes of those files. The live integration test downloads those files from FreeTSA, checks their published file hashes, parses the certificates, and then checks the DER-certificate fingerprints used by the browser trust policy.
 
@@ -40,21 +42,30 @@ a6379e7cecc05faa3cbf076013d745e327bbbaa38c0b9af22469d4701d18aabc
 
 A FreeTSA certificate rotation therefore fails closed until the replacement certificate files are independently reviewed and the pins are deliberately updated.
 
+### CNX TSA
+
+The app accepts the public endpoint's signer only when its certificate names `free.tsa.cnx.net.kh`, chains through the pinned TSA intermediate to the pinned CNX root, and the token carries [policy OID `1.3.6.1.4.1.66148.1.2.1`](https://tsa.cnx.net.kh/policy.html). The signer can renew under the same intermediate. A change to the accepted policy OID, intermediate or root requires review.
+
+CNX publishes the [root and TSA intermediate certificates](https://crl.cnx.net.kh/) and the [root public-key pin](https://tsa.cnx.net.kh/validation.html). The app pins the exact certificate DER SHA-256 fingerprints below.
+
+```text
+CNX TSA intermediate: cdee9c02fa28244d2d525baf3b5990615458d243ab1b3fb5555a4fe0a69ff0d3
+CNX root:             8dbd2540ac160c527584e0656b6b0e9636e91da0e70afe3c4bdee54175825479
+```
+
 ## Revocation
 
-The v1 browser verifier does **not** perform OCSP or CRL revocation checks. This is disclosed in successful results and in `VERIFY.txt`. FreeTSA publishes online OCSP/CRL information, so an independent verifier can add a current revocation check when connectivity is available.
-
-Revocation is not silently treated as checked. In v1, its absence does not change a result to failure; the result means the listed cryptographic, pinning, chain, and historical-validity checks passed **without a revocation check**.
+The browser verifier does **not** perform OCSP or CRL revocation checks. Success results and `VERIFY.txt` disclose this. An independent verifier can check the issuing authority's published revocation information online.
 
 ## What can be checked offline
 
-After a package has been downloaded, the app can verify the original-file hashes, exact manifest digest, timestamp signature, pinned certificate identities, certificate signatures, certificate validity at the signed time, and request/response nonce without contacting ProofStamp or FreeTSA.
+After a package has been downloaded, the app can verify the original-file hashes, exact manifest digest, timestamp signature, pinned certificates, certificate validity at the signed time, and request/response nonce offline.
 
 An online service is needed only for a fresh revocation-status check or to obtain a new timestamp.
 
 ## Independent OpenSSL verification
 
-Do not establish certificate trust merely because certificates are included in the ZIP. Obtain the current FreeTSA certificate files independently from FreeTSA and compare their file SHA-256 values with the values FreeTSA publishes on its site.
+Use the issuing authority named in `VERIFY.txt`. For FreeTSA, obtain the certificate files independently and compare their file SHA-256 values with the values FreeTSA publishes. For CNX, obtain `cnx_ca.crt` and `cnx_ica_tsa.crt` from the published certificate repository, and compare the root public-key hash against CNX's published pin. For older ZIPs whose instructions name no issuing authority, use the FreeTSA instructions included in the ZIP.
 
 Then extract the ZIP and verify the saved query/response pair using the independently obtained certificate files:
 
@@ -76,6 +87,6 @@ openssl ts -verify \
   -untrusted tsa.crt
 ```
 
-Both should report `Verification: OK` for an intact package.
+For CNX, use `-CAfile cnx_ca.crt -untrusted cnx_ica_tsa.crt` in both commands. Both should report `Verification: OK` for an intact package.
 
 These commands do not by themselves prove that every file under `original/` matches the manifest. Hash each original and compare its digest with the exact path and SHA-256 value in `proof/proof.json`.

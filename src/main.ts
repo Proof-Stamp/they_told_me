@@ -111,8 +111,8 @@ app.innerHTML = `
       <p class="eyebrow">Privacy</p>
       <h2>Your evidence stays local.</h2>
       <p>Original files, filenames, labels, previews, the manifest, and the completed ZIP stay on your device during creation and verification. Only a small RFC 3161 timestamp request containing a SHA-256 digest and protocol fields leaves the browser.</p>
-      <p>The request goes to a stateless ProofStamp relay on Cloudflare Pages, which forwards it only to FreeTSA. The relay does not accept original files or a destination URL.</p>
-      <p>Cloudflare and FreeTSA can still see normal network metadata. There are no accounts, database, analytics, or remote proof history. Anyone you share the ZIP with can read the originals inside it.</p>
+      <p>The ProofStamp relay on Cloudflare Pages sends the request to FreeTSA first. If FreeTSA is temporarily unavailable, the relay can send the same request to CNX TSA. The relay only accepts timestamp requests.</p>
+      <p>Cloudflare and the timestamp authorities can see ordinary network metadata. CNX may retain the digest and service records under its <a href="https://tsa.cnx.net.kh/policy.html">timestamp policy</a>. ProofStamp has no accounts, database, analytics, or remote proof history. Anyone you share the ZIP with can read the originals inside it.</p>
     </section>
   </main>
 
@@ -402,7 +402,7 @@ function renderCreated(proof: CreatedProof & { transport: "direct" | "relay" }):
   summary.textContent = "Technical details";
   const detailText = document.createElement("p");
   detailText.className = "technical-copy";
-  detailText.textContent = `UTC ${proof.timestamp.signedTime.toISOString()} · FreeTSA RFC 3161 · SHA-256 · timestamp request sent through the ProofStamp relay · certificate revocation not checked by the browser verifier.`;
+  detailText.textContent = `UTC ${proof.timestamp.signedTime.toISOString()} · ${proof.timestamp.authority} RFC 3161 · SHA-256 · timestamp request sent through the ProofStamp relay · certificate revocation not checked by the browser verifier.`;
   details.append(summary, detailText);
 
   const createAnother = document.createElement("button");
