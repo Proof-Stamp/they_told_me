@@ -12,7 +12,7 @@ A successful verification establishes that:
 
 1. every expected original in the package matches the SHA-256 recorded in `proof/proof.json`;
 2. the exact bytes of `proof/proof.json` match the digest in the RFC 3161 timestamp request and response; and
-3. the timestamp signature and FreeTSA certificate checks satisfy the application's pinned trust policy.
+3. the timestamp signature and the issuing authority's certificate chain satisfy the application's pinned trust policy.
 
 It does **not** prove the conversation's actual date, participants, truth, completeness, or acceptance of an agreement. A timestamp obtained today does not prove an earlier date displayed inside a screenshot.
 
@@ -20,9 +20,9 @@ It does **not** prove the conversation's actual date, participants, truth, compl
 
 There are no accounts, database, cloud proof history, analytics, or remote storage of user files or proof packages.
 
-File contents, filenames, labels, previews, manifest generation, hashing, ZIP creation, downloads, and package verification run in the browser. Only an RFC 3161 timestamp request containing the manifest digest and protocol fields leaves the browser. The app sends that request to a bounded, stateless Cloudflare Pages Function, which forwards only the timestamp query to the fixed FreeTSA endpoint.
+File contents, filenames, labels, previews, manifest generation, hashing, ZIP creation, downloads, and package verification run in the browser. Only an RFC 3161 timestamp request containing the manifest digest and protocol fields leaves the browser. The stateless Cloudflare Pages relay sends that query to FreeTSA first. A connection failure, timeout, rate limit, or HTTP server error triggers one attempt with CNX TSA.
 
-The relay accepts only `POST application/timestamp-query`, has bounded request and response sizes, and never receives original files. The browser Content Security Policy restricts network connections to the app's own origin. Normal network metadata can still be visible to Cloudflare and FreeTSA.
+The relay accepts only `POST application/timestamp-query`, has bounded request and response sizes, and never receives original files. The browser Content Security Policy restricts network connections to the app's own origin. Cloudflare and the timestamp authorities can observe network metadata. CNX may retain the submitted digest and operational records under its [timestamp policy](https://tsa.cnx.net.kh/policy.html).
 
 Anyone who receives the downloaded ZIP can read the originals inside it.
 
@@ -35,19 +35,18 @@ original/                         original files, byte-for-byte
 proof/proof.json                  versioned collection manifest
 proof/timestamp.tsq               RFC 3161 request
 proof/timestamp.tsr               signed RFC 3161 response
-certificates/freetsa-tsa.pem      public TSA certificate
-certificates/freetsa-root.pem     public root certificate
+certificates/                    public certificates for the issuing authority
 ProofStamp.txt                    readable receipt
 VERIFY.txt                        independent verification instructions
 ```
 
-Original ZIP entries are stored without compression. Duplicate filenames remain distinct because the internal path includes selection order.
+Original ZIP entries are stored without compression. Duplicate filenames remain distinct because the internal path includes selection order. FreeTSA packages keep their existing certificate paths. CNX packages contain a signer, intermediate and root certificate.
 
 ## Architecture
 
 - Vite + TypeScript in the browser
 - Web Crypto SHA-256
-- RFC 3161 timestamps from FreeTSA
+- RFC 3161 timestamps from FreeTSA, with CNX TSA as backup
 - one stateless Cloudflare Pages Function at `/api/timestamp`
 - no database, accounts, remote file storage, or proof history
 

@@ -17,7 +17,7 @@ Environment variables:   none
 
 `npm run build` runs TypeScript checking and then Vite. Vite emits the static site into `dist`.
 
-The Pages Function source is `functions/api/timestamp.ts`, which maps to `/api/timestamp`. It is intentionally stateless and restricted to bounded RFC 3161 timestamp-query POST requests forwarded to the fixed FreeTSA endpoint. Request and upstream response size limits are enforced while streams are read, so a missing `Content-Length` header does not allow an oversized body to be buffered first.
+The Pages Function source is `functions/api/timestamp.ts`, which maps to `/api/timestamp`. It is stateless and only forwards bounded RFC 3161 timestamp queries to FreeTSA or the CNX TSA backup. The function enforces request and response size limits as it reads streams.
 
 ## Production and previews
 
@@ -52,9 +52,9 @@ The CI workflow runs this command without deploying anything.
 
 ## Network behavior
 
-Creation posts one small RFC 3161 timestamp query to the same-origin `/api/timestamp` route. The Pages Function forwards only that query to the fixed FreeTSA endpoint. Original file bytes, filenames, labels, previews, the manifest, and the ZIP are not sent by the application.
+Creation posts one small RFC 3161 timestamp query to the same-origin `/api/timestamp` route. The Pages Function gives FreeTSA up to eight seconds and tries CNX TSA once following a connection failure, timeout, HTTP 429, or HTTP 5xx. CNX has a twelve-second deadline. Original file bytes, filenames, labels, previews, the manifest, and the ZIP stay on the device.
 
-The browser Content Security Policy restricts `connect-src` to the app's own origin, so the client does not make direct requests to FreeTSA or another external service. Cloudflare and FreeTSA can still observe normal network metadata associated with the relay request and its upstream request. The Function code does not log or persist request/response bodies, but platform-level request metadata and operational logging are governed by the hosting/provider configuration.
+The browser Content Security Policy restricts `connect-src` to the app's own origin. Cloudflare and the authorities reached by the relay can observe network metadata. The function does not log or persist request or response bodies. Hosting and timestamp provider policies govern their own processing and retention.
 
 ## Deployment boundary
 

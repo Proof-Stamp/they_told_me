@@ -21,9 +21,11 @@ export interface SelectedFile {
 }
 
 export interface TimestampVerification {
+  authority: "FreeTSA" | "CNX TSA";
   signedTime: Date;
   tsaCertificatePem: string;
   caCertificatePem: string;
+  intermediateCertificatePem?: string;
   tsaFingerprint: string;
   caFingerprint: string;
   policyOid: string;

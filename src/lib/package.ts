@@ -18,11 +18,13 @@ import { createTimestampEvidence, verifyTimestamp } from "./timestamp";
 const PROOF_JSON = "proof/proof.json";
 const TSQ = "proof/timestamp.tsq";
 const TSR = "proof/timestamp.tsr";
-const TSA_CERT = "certificates/freetsa-tsa.pem";
-const CA_CERT = "certificates/freetsa-root.pem";
 const RECEIPT = "ProofStamp.txt";
 const VERIFY = "VERIFY.txt";
-const REQUIRED_SUPPORT = [PROOF_JSON, TSQ, TSR, TSA_CERT, CA_CERT, RECEIPT, VERIFY] as const;
+const REQUIRED_SUPPORT = [PROOF_JSON, TSQ, TSR, RECEIPT, VERIFY] as const;
+const CERTIFICATE_FILES = {
+  FreeTSA: ["certificates/freetsa-tsa.pem", "certificates/freetsa-root.pem"],
+  "CNX TSA": ["certificates/cnx-tsa.pem", "certificates/cnx-root.pem", "certificates/cnx-intermediate.pem"],
+} as const;
 
 type TimestampCreation = Awaited<ReturnType<typeof createTimestampEvidence>>;
 type PackageBlobBuilder = (
@@ -47,14 +49,70 @@ function readableTime(date: Date): string {
   }).format(date);
 }
 
+function certificateEntries(timestamp: TimestampVerification): [string, string][] {
+  const [tsa, root, intermediate] = CERTIFICATE_FILES[timestamp.authority];
+  const entries: [string, string][] = [[tsa, timestamp.tsaCertificatePem], [root, timestamp.caCertificatePem]];
+  if (intermediate) {
+    if (!timestamp.intermediateCertificatePem) throw new Error("Timestamp is missing its verified intermediate certificate.");
+    entries.push([intermediate, timestamp.intermediateCertificatePem]);
+  }
+  return entries;
+}
+
 function receiptText(manifest: ProofManifest, timestamp: TimestampVerification): string {
   const count = manifest.files.length;
   const fileLines = manifest.files.map((file) => `- ${file.originalName} (${file.size} bytes)\n  SHA-256: ${file.sha256}`).join("\n");
-  return `They Told Me by ProofStamp\n\nProof created\n${count === 1 ? "This file existed" : `These ${count} files existed`} by ${readableTime(timestamp.signedTime)}.\n\n${manifest.label ? `Label: ${manifest.label}\n\n` : ""}${fileLines}\n\nWhat this proves\nThe exact manifest and listed file bytes existed no later than the signed timestamp.\n\nWhat this does not prove\nIt does not prove when the conversation actually happened, who participated, whether the contents are true or complete, or whether anyone accepted an agreement.\n\nVerification\nOpen this .proofstamp.zip in They Told Me by ProofStamp, or read VERIFY.txt for independent checks.\n\nCreate your own ProofStamp:\nhttps://they-told-me.proofstamp.org\n`;
+  return `They Told Me by ProofStamp\n\nProof created\n${count === 1 ? "This file existed" : `These ${count} files existed`} by ${readableTime(timestamp.signedTime)}.\nTimestamp authority: ${timestamp.authority}\n\n${manifest.label ? `Label: ${manifest.label}\n\n` : ""}${fileLines}\n\nWhat this proves\nThe exact manifest and listed file bytes existed no later than the signed timestamp.\n\nWhat this does not prove\nIt does not prove when the conversation actually happened, who participated, whether the contents are true or complete, or whether anyone accepted an agreement.\n\nVerification\nOpen this .proofstamp.zip in They Told Me by ProofStamp, or read VERIFY.txt for independent checks.\n\nCreate your own ProofStamp:\nhttps://they-told-me.proofstamp.org\n`;
 }
 
-function verifyInstructions(): string {
-  return `They Told Me by ProofStamp — independent verification\n\nThis package contains the original files, a timestamped manifest, the RFC 3161 request/response, and public certificate copies for convenience.\n\nIMPORTANT\nChecking timestamp.tsq + timestamp.tsr alone verifies the timestamp request/response pair. It does NOT verify that the originals match proof/proof.json. Complete verification also hashes proof/proof.json and every listed original.\n\n1. Establish certificate trust independently\n\nDo not trust certificate files merely because they are inside this ZIP. Obtain tsa.crt and cacert.pem independently from FreeTSA at https://www.freetsa.org/index_en.php and compare their SHA-256 file hashes with the values FreeTSA publishes there. Use those independently obtained certificate files for the OpenSSL checks below.\n\n2. Verify the RFC 3161 timestamp with OpenSSL\n\nFrom the extracted package directory, with independently obtained cacert.pem and tsa.crt available:\n\n  openssl ts -verify -in proof/timestamp.tsr -queryfile proof/timestamp.tsq -CAfile cacert.pem -untrusted tsa.crt\n\nExpected result: Verification: OK\n\nThen verify the exact saved manifest bytes:\n\n  openssl ts -verify -in proof/timestamp.tsr -data proof/proof.json -CAfile cacert.pem -untrusted tsa.crt\n\nExpected result: Verification: OK\n\n3. Verify each original\n\nCalculate SHA-256 for every file under original/ and compare it with the exact path and SHA-256 value in proof/proof.json. On common systems:\n\n  sha256sum original/*\n\nOr on macOS:\n\n  shasum -a 256 original/*\n\nBrowser verifier trust policy\n- RFC 3161 response status, SHA-256 message imprint, and request nonce are checked.\n- The CMS timestamp signature and certificate chain are checked.\n- The exact FreeTSA TSA and root certificate DER SHA-256 fingerprints are pinned by the application.\n- Certificate validity is evaluated at the signed timestamp time.\n- The timestamping extended-key-usage is required on the TSA certificate.\n- Revocation is NOT checked by the v1 browser verifier. FreeTSA publishes OCSP/CRL information for online revocation checking.\n\nLimits\nThe proof establishes existence/integrity by the signed time. It does not establish the conversation's actual date, participants, truth, completeness, or agreement. A timestamp obtained today does not prove an earlier date shown inside a screenshot.\n`;
+function verifyInstructions(authority: TimestampVerification["authority"]): string {
+  const isCnx = authority === "CNX TSA";
+  const trustInstructions = isCnx
+    ? "Obtain cnx_ca.crt and cnx_ica_tsa.crt independently from https://crl.cnx.net.kh/. Check the root public-key pin published at https://tsa.cnx.net.kh/validation.html. The timestamp policy is published at https://tsa.cnx.net.kh/policy.html."
+    : "Obtain tsa.crt and cacert.pem independently from https://www.freetsa.org/index_en.php and compare their SHA-256 file hashes with the values FreeTSA publishes there.";
+  const caFile = isCnx ? "cnx_ca.crt" : "cacert.pem";
+  const untrustedFile = isCnx ? "cnx_ica_tsa.crt" : "tsa.crt";
+
+  return `They Told Me by ProofStamp — independent verification
+
+This package contains the original files, a timestamped manifest, the RFC 3161 request/response, and public certificate copies for convenience.
+Timestamp authority: ${authority}
+
+IMPORTANT
+Complete verification checks the signed timestamp against proof/proof.json and hashes every listed original.
+
+1. Establish certificate trust independently
+
+Do not trust certificates merely because they are inside this ZIP. ${trustInstructions}
+
+2. Verify the RFC 3161 timestamp with OpenSSL
+
+From the extracted package directory, with the independently obtained certificates available:
+
+  openssl ts -verify -in proof/timestamp.tsr -queryfile proof/timestamp.tsq -CAfile ${caFile} -untrusted ${untrustedFile}
+  openssl ts -verify -in proof/timestamp.tsr -data proof/proof.json -CAfile ${caFile} -untrusted ${untrustedFile}
+
+Both commands should report Verification: OK.
+
+3. Verify each original
+
+Calculate SHA-256 for every file under original/ and compare it with the exact path and SHA-256 value in proof/proof.json. On common systems:
+
+  sha256sum original/*
+
+Or on macOS:
+
+  shasum -a 256 original/*
+
+Browser verifier trust policy
+- The RFC 3161 response status, SHA-256 message imprint, request nonce, CMS signature, and pinned certificate chain are checked.
+- Certificate validity is evaluated at the signed timestamp time.
+- The timestamping extended-key-usage is required on the signer certificate.
+- The browser verifier does not check certificate revocation.
+
+Limits
+The proof establishes existence and integrity by the signed time. It does not establish the conversation's actual date, participants, truth, completeness, or agreement. A timestamp obtained today does not prove an earlier date shown inside a screenshot.
+`;
 }
 
 async function addBytes(writer: ZipWriter<Blob>, path: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
@@ -81,13 +139,13 @@ async function buildPackageBlob(
   await addBytes(zipWriter, TSQ, timestamp.request, signal);
   await addBytes(zipWriter, TSR, timestamp.response, signal);
   throwIfAborted(signal);
-  await zipWriter.add(TSA_CERT, new TextReader(timestamp.verification.tsaCertificatePem), { level: 0 });
-  throwIfAborted(signal);
-  await zipWriter.add(CA_CERT, new TextReader(timestamp.verification.caCertificatePem), { level: 0 });
-  throwIfAborted(signal);
+  for (const [path, pem] of certificateEntries(timestamp.verification)) {
+    await zipWriter.add(path, new TextReader(pem), { level: 0 });
+    throwIfAborted(signal);
+  }
   await zipWriter.add(RECEIPT, new TextReader(receiptText(manifest, timestamp.verification)), { level: 0 });
   throwIfAborted(signal);
-  await zipWriter.add(VERIFY, new TextReader(verifyInstructions()), { level: 0 });
+  await zipWriter.add(VERIFY, new TextReader(verifyInstructions(timestamp.verification.authority)), { level: 0 });
   throwIfAborted(signal);
   const packageBlob = await zipWriter.close();
   throwIfAborted(signal);
@@ -186,7 +244,9 @@ export async function verifyProofPackage(blob: Blob, timestampVerifier: Timestam
       if (declaredUncompressed > MAX_PACKAGE_BYTES) return packageDamaged("Package expands beyond the supported limit.");
     }
 
-    for (const required of REQUIRED_SUPPORT) {
+    const authority = byName.has(CERTIFICATE_FILES["CNX TSA"][0]) ? "CNX TSA" : "FreeTSA";
+    const requiredFiles = [...REQUIRED_SUPPORT, ...CERTIFICATE_FILES[authority]];
+    for (const required of requiredFiles) {
       if (!byName.has(required)) return packageDamaged(`Package is missing ${required}.`);
     }
 
@@ -203,7 +263,7 @@ export async function verifyProofPackage(blob: Blob, timestampVerifier: Timestam
       return packageDamaged("The proof manifest or timestamp files are damaged.", [error instanceof Error ? error.message : String(error)]);
     }
 
-    const allowed = new Set<string>([...REQUIRED_SUPPORT, ...manifest.files.map((file) => file.path)]);
+    const allowed = new Set<string>([...requiredFiles, ...manifest.files.map((file) => file.path)]);
     for (const name of byName.keys()) {
       if (!allowed.has(name)) return packageDamaged(`Package contains an unexpected file: ${name}`);
     }
@@ -243,10 +303,13 @@ export async function verifyProofPackage(blob: Blob, timestampVerifier: Timestam
     }
 
     try {
-      const packagedTsaPem = await readText(byName.get(TSA_CERT)!);
-      const packagedCaPem = await readText(byName.get(CA_CERT)!);
-      if (packagedTsaPem !== timestamp.tsaCertificatePem || packagedCaPem !== timestamp.caCertificatePem) {
-        return packageDamaged("Package certificates do not match the certificates carried by the validated timestamp response.");
+      if (timestamp.authority !== authority) {
+        return packageDamaged("Package certificate files do not match the verified timestamp authority.");
+      }
+      for (const [path, pem] of certificateEntries(timestamp)) {
+        if (await readText(byName.get(path)!) !== pem) {
+          return packageDamaged("Package certificates do not match the certificates carried by the validated timestamp response.");
+        }
       }
     } catch (error) {
       return packageDamaged("Package certificate files are damaged.", [error instanceof Error ? error.message : String(error)]);
@@ -257,7 +320,7 @@ export async function verifyProofPackage(blob: Blob, timestampVerifier: Timestam
       message: manifest.files.length === 1 ? "Verified. The file matches this ProofStamp." : `Verified. All ${manifest.files.length} files match this ProofStamp.`,
       signedTime: timestamp.signedTime,
       fileCount: manifest.files.length,
-      details: ["Timestamp signature and pinned FreeTSA certificate trust policy passed.", "Revocation was not checked by the v1 browser verifier."],
+      details: [`Timestamp signature and pinned ${timestamp.authority} certificate trust policy passed.`, "Revocation was not checked by the browser verifier."],
     };
   } catch (error) {
     return packageDamaged("Package incomplete or damaged.", [error instanceof Error ? error.message : String(error)]);

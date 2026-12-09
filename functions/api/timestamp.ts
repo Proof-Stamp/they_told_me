@@ -1,7 +1,10 @@
-const FREETSA_URL = "https://freetsa.org/tsr";
+import { CNX_TSA_URL, FREETSA_URL } from "../../src/lib/constants";
+
 const MAX_REQUEST_BYTES = 8192;
 const MAX_RESPONSE_BYTES = 64 * 1024;
-const TIMEOUT_MS = 15_000;
+// Leave time for both attempts within the browser's 25 second deadline.
+const PRIMARY_TIMEOUT_MS = 8_000;
+const BACKUP_TIMEOUT_MS = 12_000;
 
 type PagesContext = { request: Request };
 
@@ -59,6 +62,51 @@ async function readBounded(stream: ReadableStream<Uint8Array> | null, maximum: n
   return combined;
 }
 
+async function forwardTimestamp(url: string, body: Uint8Array, timeoutMs: number): Promise<{ response: Response; retryable: boolean }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const upstream = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/timestamp-query",
+        Accept: "application/timestamp-reply, application/octet-stream",
+      },
+      body: toArrayBuffer(body),
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      await upstream.body?.cancel().catch(() => undefined);
+      return {
+        response: plain(`Timestamp authority returned HTTP ${upstream.status}.`, 502),
+        retryable: upstream.status === 429 || upstream.status >= 500,
+      };
+    }
+    if (declaredLengthTooLarge(upstream.headers, MAX_RESPONSE_BYTES)) {
+      await upstream.body?.cancel("response exceeds configured limit").catch(() => undefined);
+      return { response: plain("Timestamp authority returned an invalid response size.", 502), retryable: false };
+    }
+    const responseBody = await readBounded(upstream.body, MAX_RESPONSE_BYTES);
+    if (responseBody === null || responseBody.byteLength === 0) {
+      return { response: plain("Timestamp authority returned an invalid response size.", 502), retryable: false };
+    }
+    const response = new Response(toArrayBuffer(responseBody), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/timestamp-reply",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+    return { response, retryable: false };
+  } catch {
+    return { response: plain("Timestamp authority is unavailable.", 502), retryable: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function onRequestPost(context: PagesContext): Promise<Response> {
   const contentType = context.request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
   if (contentType !== "application/timestamp-query") return plain("Expected application/timestamp-query.", 415);
@@ -69,41 +117,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   if (body === null) return plain("Invalid timestamp request size.", 413);
   if (body.length === 0) return plain("Invalid timestamp request size.", 400);
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const upstream = await fetch(FREETSA_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/timestamp-query",
-        Accept: "application/timestamp-reply, application/octet-stream",
-      },
-      body: toArrayBuffer(body),
-      redirect: "manual",
-      signal: controller.signal,
-    });
-    if (!upstream.ok) return plain(`Timestamp authority returned HTTP ${upstream.status}.`, 502);
-    if (declaredLengthTooLarge(upstream.headers, MAX_RESPONSE_BYTES)) {
-      await upstream.body?.cancel("response exceeds configured limit").catch(() => undefined);
-      return plain("Timestamp authority returned an invalid response size.", 502);
-    }
-    const responseBody = await readBounded(upstream.body, MAX_RESPONSE_BYTES);
-    if (responseBody === null || responseBody.byteLength === 0) {
-      return plain("Timestamp authority returned an invalid response size.", 502);
-    }
-    return new Response(toArrayBuffer(responseBody), {
-      status: 200,
-      headers: {
-        "Content-Type": "application/timestamp-reply",
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-      },
-    });
-  } catch {
-    return plain("Timestamp authority is unavailable.", 502);
-  } finally {
-    clearTimeout(timer);
-  }
+  const primary = await forwardTimestamp(FREETSA_URL, body, PRIMARY_TIMEOUT_MS);
+  if (!primary.retryable) return primary.response;
+  return (await forwardTimestamp(CNX_TSA_URL, body, BACKUP_TIMEOUT_MS)).response;
 }
 
 export function onRequest(context: PagesContext): Response | Promise<Response> {

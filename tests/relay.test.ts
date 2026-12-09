@@ -53,6 +53,36 @@ describe("Cloudflare timestamp relay", () => {
     expect(upstream).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the same timestamp query with the fixed backup when FreeTSA returns 500", async () => {
+    const query = new Uint8Array([48, 3, 2, 1, 0]);
+    const reply = new Uint8Array([48, 0]);
+    const upstream = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("unavailable", { status: 500 }))
+      .mockResolvedValueOnce(new Response(reply));
+    vi.stubGlobal("fetch", upstream);
+
+    const response = await onRequest({ request: postWithStream(new Blob([query]).stream()) });
+
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(reply);
+    expect(upstream.mock.calls.map(([url, init]) => ({ url, bytes: new Uint8Array(init?.body as ArrayBuffer) }))).toEqual([
+      { url: "https://freetsa.org/tsr", bytes: query },
+      { url: "https://free.tsa.cnx.net.kh/", bytes: query },
+    ]);
+  });
+
+  it("returns an error when both authorities fail", async () => {
+    const upstream = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("connection failed"))
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", upstream);
+
+    const response = await onRequest({ request: postWithStream(streamedBody(1, 1, () => undefined)) });
+
+    expect(response.status).toBe(502);
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects unrelated methods and content types before an upstream request", async () => {
     const upstream = vi.fn();
     vi.stubGlobal("fetch", upstream);
